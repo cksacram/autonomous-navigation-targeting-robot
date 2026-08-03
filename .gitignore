@@ -1,0 +1,38 @@
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+
+# Local editor and assistant settings
+.claude/
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# MPLAB X generated and private files
+**/build/
+**/dist/
+**/.generated_files/
+**/nbproject/private/
+**/nbproject/Package-*.bash
+**/nbproject/Makefile-genesis.properties
+**/nbproject/Makefile-local-*.mk
+
+# Compiled artifacts and logs
+*.o
+*.o.d
+*.a
+*.elf
+*.hex
+*.map
+*.log
+memoryfile.xml
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+
+# Temporary files
+*.tmp
+*.bak
+*~

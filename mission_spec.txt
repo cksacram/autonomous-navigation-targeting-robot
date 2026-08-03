@@ -1,0 +1,180 @@
+TQC Robot — Mission State Machine Specification
+==============================================
+
+Hardware: PIC32MX320F128H, ES Framework, TF-Luna LiDAR, wheel encoders,
+          tape sensors (FL/FC/FR/BL/BR), proximity sensors (FC/FL/FR)
+
+Sequence: INIT → DRIVE_TO_TAPE → SQUARE_TO_TAPE → TURN_TO_FOLLOW →
+          FOLLOW_FRONT_TAPE → TURN_CORNER → FOLLOW_SIDE_TAPE → ARRIVED_ISZ
+
+Note: ALIGN state is a stub (beacon detector not yet soldered) — passes through.
+
+--------------------------------------------------------------------------------
+INIT
+--------------------------------------------------------------------------------
+Goal:          Brief hold on power-up before robot moves.
+Entry actions: Stop motors, record timestamp.
+Behavior:      Wait STARTUP_DELAY_MS (2000ms), then auto-advance to next state.
+               In step mode: wait for 'next' command after the delay.
+Exit:          Auto or 'next' → DRIVE_TO_TAPE.
+
+--------------------------------------------------------------------------------
+DRIVE_TO_TAPE
+--------------------------------------------------------------------------------
+Goal:          Phase 0: briefly back up to clear any residual tape sensor
+              triggers. Phase 1: drive straight forward until any front tape
+              sensor (FL, FC, or FR) detects the tape line at the arena entrance.
+Entry actions: Start reversing at DRIVE_SLOW (55%). Start STARTUP_TIMER.
+
+Phase 0 — Backup:
+  - Drive backward at DRIVE_SLOW.
+  - STARTUP_TIMER fires after DRIVE_BACKUP_MS (200ms) → advance to Phase 1.
+
+Phase 1 — Drive:
+  - Drive forward at DRIVE_SPEED (60%).
+  - Any front tape sensor (FL, FC, FR) ON → stop → advance.
+  - Otherwise keep driving forward.
+
+Exit:          FL or FC or FR goes ON (Phase 1) → DRIVE_TO_TAPE → SQUARE_TO_TAPE.
+
+--------------------------------------------------------------------------------
+SQUARE_TO_TAPE
+--------------------------------------------------------------------------------
+Goal:          Pivot into square alignment on the front tape line.
+Entry actions: Drive forward at DRIVE_SLOW (55%). Start SQ_BACKUP_MS safety timer.
+
+Behavior:
+  - TAPE_ON(FL):  stop left motor — robot pivots CW around FL, right side
+                  swings toward the line.
+  - TAPE_ON(FR):  stop right motor too — both motors now stopped = square.
+  - Both sensors ON simultaneously: both motors stop at the same instant = already
+    square, no correction needed.
+  - Safety: if SQ_BACKUP_MS fires before both sensors detect tape, force advance
+    to TURN_TO_FOLLOW (angle was too extreme for the pivot to correct).
+
+Exit:          Both motors stopped → SQUARE_TO_TAPE → TURN_TO_FOLLOW.
+
+Key constants:
+  SQ_BACKUP_MS = 400   (safety timeout — forces advance if pivot misses)
+
+--------------------------------------------------------------------------------
+TURN_TO_FOLLOW
+--------------------------------------------------------------------------------
+Goal:          Rotate 90° clockwise (CW) so robot faces along the front tape.
+Entry actions: Reset encoders. Start non-blocking turn CW at ROTATE_SPEED.
+Behavior:      Wait for TURN_COMPLETE event (from CheckEncoders).
+Exit:          TURN_COMPLETE → TURN_TO_FOLLOW → FOLLOW_FRONT_TAPE.
+
+--------------------------------------------------------------------------------
+FOLLOW_FRONT_TAPE
+--------------------------------------------------------------------------------
+Goal:          Follow the front tape edge using FL as primary, with FR as backup,
+              to the first corner.
+Entry actions: Reset corner detector, reset lost-tape timer, reset primary
+              sensor timestamp.
+Behavior:      Every tick (priority-driven):
+  - FL ON (now) → steer right (left wheel fast, right wheel slow/zero).
+  - FL OFF but FR ON (now) → steer left (right wheel fast, left wheel slow/zero).
+  - Neither FL nor FR ON, but primary sensor seen within LOST_TAPE_MS (150ms)
+    → drive straight at DRIVE_SLOW.
+  - Primary sensor NOT seen for LOST_TAPE_MS=150ms → enter lost-tape mode:
+    arc left for up to LOST_TAPE_STOP_MS=1000ms.
+  - If lost-tape arc expires without reacquiring → stop and hold.
+Corner detection (only during SUB_FOLLOW_NORMAL):
+  - FC tape sensor held ON for CORNER_HOLD_MS=100ms → corner confirmed.
+  - Stop motors → advance.
+
+NO obstacle avoidance in FOLLOW_FRONT_TAPE (handled only in FOLLOW_SIDE_TAPE).
+
+Key constants:
+  LOST_TAPE_MS           = 150   (primary sensor must be seen within this)
+  LOST_TAPE_STOP_MS      = 1000  (max arc-left time before giving up)
+  CORNER_HOLD_MS         = 100   (FC must hold ON this long to confirm corner)
+
+--------------------------------------------------------------------------------
+TURN_CORNER
+--------------------------------------------------------------------------------
+Goal:          Rotate 90° clockwise (CW) so robot faces down the side tape.
+Entry actions: Reset encoders. Start non-blocking turn CW at ROTATE_SPEED.
+Behavior:      Wait for TURN_COMPLETE event (from CheckEncoders).
+Exit:          TURN_COMPLETE → TURN_CORNER → FOLLOW_SIDE_TAPE.
+
+--------------------------------------------------------------------------------
+FOLLOW_SIDE_TAPE
+--------------------------------------------------------------------------------
+Goal:          Follow the side tape toward the ISZ and stop at the next corner.
+Entry actions: Reset corner detector, reset lost-tape timer, reset primary
+              sensor timestamp.
+Behavior:      Identical to FOLLOW_FRONT_TAPE steering logic:
+  - FL ON (now) → steer right.
+  - FL OFF but FR ON (now) → steer left.
+  - Neither FL nor FR ON, but primary sensor seen within LOST_TAPE_MS
+    → drive straight.
+  - Primary sensor NOT seen for LOST_TAPE_MS → arc left, eventually stop.
+Corner detection (only during SUB_FOLLOW_NORMAL):
+  - FC held ON for CORNER_HOLD_MS=100ms → corner confirmed.
+  - Stop motors → advance.
+Obstacle avoidance (SIDE_TAPE only):
+  - LiDAR < OBSTACLE_LIDAR_CM OR any prox sensor triggered → stop.
+  - Sub-states: TURN_RIGHT_90 → DRIVE_75CM → CLEAR_TAPE → TURN_LEFT_90
+    → REACQUIRE_TAPE → back to normal follow.
+  - Drives at AVOID_DRIVE_SPEED (100% PWM) during 75cm pass.
+  - Corner detection is DISABLED during obstacle avoidance.
+
+Key constants for SIDE_TAPE obstacle avoidance:
+  OBSTACLE_LIDAR_CM      = 10    (LiDAR trigger distance)
+  AVOID_DRIVE_SPEED      = 100   (PWM during obstacle avoidance maneuver)
+  AVOID_DRIVE_CM         = 75    (distance to drive past obstacle)
+  AVOID_DRIVE_MS         = 5000  (OR this long, whichever comes first)
+  AVOID_CLEAR_TIMEOUT_MS = 3000  (max time to clear tape in CLEAR state)
+
+--------------------------------------------------------------------------------
+ARRIVED_ISZ
+--------------------------------------------------------------------------------
+Goal:          Robot has reached the ISZ — stop and hold.
+Entry actions: Stop all motors. Print banner.
+Behavior:      Motors off. Await 'reset' command or power cycle.
+Commands:      'reset' → restart from INIT.
+
+================================================================================
+SENSOR SEMANTICS
+================================================================================
+TAPE_ON  = tape IS present under the sensor   (IR absorbed, port reads 0)
+TAPE_OFF = no tape under the sensor          (IR reflected, port reads 1)
+
+Tape sensor indices: 0=FC, 1=FR, 2=FL, 3=BL, 4=BR
+
+================================================================================
+EVENTS
+================================================================================
+TAPE_ON(sensor_id)       — sensor transitioned to tape-present
+TAPE_OFF(sensor_id)      — sensor transitioned to no tape
+ES_KEYINPUT(char)        — serial character received
+ES_TIMEOUT(timer_id)     — ES timer expired
+TURN_COMPLETE            — non-blocking turn reached target angle
+LIDAR_THRESHOLD(dist)   — LiDAR reading within obstacle distance
+PROX_TRIGGERED(sensor)   — proximity sensor tripped
+PROX_CLEARED(sensor)     — proximity sensor cleared
+
+================================================================================
+TIMER IDs (ES framework, all route to PostMissionHSM in ES_MISSION mode)
+================================================================================
+SQUARE_TIMER = 0   — Phase 1 backup timeout, Phase 0 measure window
+STARTUP_TIMER = 1  — INIT delay
+LOST_TAPE_TIMER = 4 — lost-tape arc timeout
+TURN_TIMER = 6     — 90° turn safety fallback (3000ms)
+TAPE_LIVE_TIMER = 0 (test harness only)
+
+================================================================================
+NON-BLOCKING TURN INFRASTRUCTURE
+================================================================================
+Drivetrain_TurnDegrees_NonBlocking(deg, speed):
+  - Computes target ticks = abs(deg) × 245 / 90  (245 ticks/90° empirically)
+  - Resets encoders, kicks motors in rotate direction, returns immediately.
+
+CheckEncoders() [runs every framework tick via EVENT_CHECK_LIST]:
+  - Calls Drivetrain_EncoderUpdate() to read port pins and count edges.
+  - Calls Drivetrain_TurnCheckDone() — returns TRUE when both wheels hit target.
+  - Posts TURN_COMPLETE to ES_PostAll when done.
+
+RunMissionHSM / RunTestService catches TURN_COMPLETE → stops motors, advances.
